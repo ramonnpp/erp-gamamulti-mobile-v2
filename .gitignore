@@ -55,3 +55,4 @@ temp_analysis.txt
 *.md
 ADMIN_DDL.sql
 DATABASE_SCHEMA.sql
+.vscode/

@@ -256,7 +256,7 @@ class _SickLeaveFormDialogState extends State<SickLeaveFormDialog>
                     elevation: 0,
                   ),
                   child: const Text(
-                    'Ya, Kirim Data',
+                    'Kirim Data',
                     style: TextStyle(
                       color: Colors.white,
                       fontWeight: FontWeight.w800,

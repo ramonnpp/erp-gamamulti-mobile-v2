@@ -334,7 +334,7 @@ class _ActivityLogScreenState extends State<ActivityLogScreen>
       snap: false,
       floating: false,
       elevation: 0,
-      expandedHeight: 132.0,
+      expandedHeight: 130.0,
       backgroundColor: AppTheme.primaryColor,
       foregroundColor: Colors.white,
       flexibleSpace: FlexibleSpaceBar(
@@ -344,7 +344,7 @@ class _ActivityLogScreenState extends State<ActivityLogScreen>
             Container(
               padding: const EdgeInsets.all(7),
               decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.16),
+                color: Colors.white.withValues(alpha: 0.2),
                 borderRadius: BorderRadius.circular(12),
               ),
               child: const Icon(
@@ -382,17 +382,41 @@ class _ActivityLogScreenState extends State<ActivityLogScreen>
             ),
           ],
         ),
-        background: Container(
-          decoration: const BoxDecoration(
-            color: AppTheme.primaryColor,
-            borderRadius: BorderRadius.vertical(bottom: Radius.circular(32)),
-          ),
+        background: Stack(
+          fit: StackFit.expand,
+          children: [
+            Container(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [
+                    Color(0xFF022C1A),
+                    Color(0xFF064E3B),
+                    Color(0xFF059669),
+                  ],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+              ),
+            ),
+            Positioned(
+              right: -30,
+              top: -30,
+              child: Container(
+                width: 140,
+                height: 140,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Colors.white.withValues(alpha: 0.05),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
       actions: [
         Center(
           child: Padding(
-            padding: const EdgeInsets.only(right: 8),
+            padding: const EdgeInsets.only(right: 8.0),
             child: ExportMenuButton(
               onCsv: (ctx) => ExportService.exportActivityLogsCsv(
                 ctx,

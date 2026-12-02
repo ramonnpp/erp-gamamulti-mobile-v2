@@ -182,7 +182,7 @@ class _LeaveFormDialogState extends State<LeaveFormDialog>
                       elevation: 0,
                     ),
                     child: const Text(
-                      'Ya, Simpan Data',
+                      'Simpan Data',
                       style: TextStyle(
                         color: Colors.white,
                         fontWeight: FontWeight.w800,
