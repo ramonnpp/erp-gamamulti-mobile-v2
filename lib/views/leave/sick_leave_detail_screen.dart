@@ -2,10 +2,9 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
-import 'package:share_plus/share_plus.dart';
-import 'package:path_provider/path_provider.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/custom_snackbar.dart';
+import '../../widgets/attachment_viewer.dart';
 import '../../services/database_service.dart';
 
 class SickLeaveDetailScreen extends StatefulWidget {
@@ -22,27 +21,28 @@ class _SickLeaveDetailScreenState extends State<SickLeaveDetailScreen>
   late Animation<double> _fadeAnim;
   late Animation<Offset> _slideAnim;
 
+  Uint8List? _bytes;
+  bool _loadingAttachment = false;
+
   @override
   void initState() {
     super.initState();
     _animController = AnimationController(
       vsync: this,
-      duration: const Duration(
-        milliseconds: 700,
-      ), // Durasi diperlambat sedikit agar animasi lebih terasa
+      duration: const Duration(milliseconds: 700),
     );
     _fadeAnim = CurvedAnimation(parent: _animController, curve: Curves.easeOut);
-    _slideAnim =
-        Tween<Offset>(
-          begin: const Offset(
-            0,
-            0.15,
-          ), // Jarak geser diperbesar agar efek transisinya nyata
-          end: Offset.zero,
-        ).animate(
+    _slideAnim = Tween<Offset>(begin: const Offset(0, 0.15), end: Offset.zero)
+        .animate(
           CurvedAnimation(parent: _animController, curve: Curves.easeOutCubic),
         );
     _animController.forward();
+
+    // Jika data sudah ada di memori, langsung pakai
+    final raw = _rawData;
+    if (raw != null) _bytes = Uint8List.fromList(raw);
+
+    if (_hasAttachment && _bytes == null) _loadAttachment();
   }
 
   @override
@@ -50,6 +50,8 @@ class _SickLeaveDetailScreenState extends State<SickLeaveDetailScreen>
     _animController.dispose();
     super.dispose();
   }
+
+  // ----------------------------- Helper tanggal -----------------------------
 
   String _formatDateId(String? raw) {
     if (raw == null || raw.isEmpty) return '-';
@@ -88,15 +90,26 @@ class _SickLeaveDetailScreenState extends State<SickLeaveDetailScreen>
     }
   }
 
-  String _fileName(String path) => path.split(Platform.pathSeparator).last;
-  String _ext(String path) =>
-      path.contains('.') ? path.split('.').last.toLowerCase() : '';
+  // ----------------------------- Helper lampiran ----------------------------
+
+  String _baseName(String path) => path.split(RegExp(r'[\\/]')).last;
+
+  List<int>? get _rawData {
+    final d = widget.leave['attachment_data'];
+    return (d is List && d.isNotEmpty) ? List<int>.from(d) : null;
+  }
+
+  bool get _hasAttachment {
+    if (widget.leave['has_attachment'] == true) return true;
+    final p = widget.leave['attachment_path']?.toString() ?? '';
+    return p.isNotEmpty || _rawData != null;
+  }
 
   String get _attachmentName {
     final fromDb = widget.leave['attachment_name']?.toString();
     if (fromDb != null && fromDb.isNotEmpty) return fromDb;
     final p = widget.leave['attachment_path']?.toString();
-    if (p != null && p.isNotEmpty) return _fileName(p);
+    if (p != null && p.isNotEmpty) return _baseName(p);
     return 'Lampiran';
   }
 
@@ -105,58 +118,18 @@ class _SickLeaveDetailScreenState extends State<SickLeaveDetailScreen>
     return (m != null && m.isNotEmpty) ? m : null;
   }
 
-  List<int>? get _attachmentBytes {
-    final data = widget.leave['attachment_data'];
-    if (data != null && data is List) return List<int>.from(data);
-    return null;
-  }
-
-  int get _attachmentSize {
-    final b = _attachmentBytes;
-    if (b == null) return 0;
-    return b.length;
-  }
-
-  String _formatSize(int bytes) {
-    if (bytes <= 0) return '-';
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-  }
-
-  String get _resolvedExt {
-    final mime = _attachmentMime;
-    if (mime != null) {
-      if (mime == 'application/pdf') return 'pdf';
-      if (mime.startsWith('image/')) return mime.split('/').last;
-      if (mime == 'application/msword') return 'doc';
-      if (mime ==
-          'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
-        return 'docx';
-      }
-    }
-    final e = _ext(_attachmentName);
-    if (e.isNotEmpty) return e;
-    final p = _ext(widget.leave['attachment_path']?.toString() ?? '');
-    if (p.isNotEmpty) return p;
-    return 'bin';
-  }
-
   bool get _isImage =>
-      ['jpg', 'jpeg', 'png', 'webp', 'gif'].contains(_resolvedExt);
-  bool get _isPdf => _resolvedExt == 'pdf';
-  bool get _hasAttachmentData =>
-      widget.leave['has_attachment'] == true &&
-          (widget.leave['attachment_path'] != null &&
-              widget.leave['attachment_path'].toString().isNotEmpty) ||
-      (widget.leave['attachment_data'] != null &&
-          widget.leave['attachment_data'] is List &&
-          (widget.leave['attachment_data'] as List).isNotEmpty);
+      AttachmentUtils.isImage(_attachmentName, _attachmentMime ?? '');
+  bool get _isPdf =>
+      AttachmentUtils.isPdf(_attachmentName, _attachmentMime ?? '');
 
   IconData get _fileIcon {
     if (_isImage) return Icons.image_rounded;
     if (_isPdf) return Icons.picture_as_pdf_rounded;
-    final e = _resolvedExt;
+    final e = AttachmentUtils.resolveExt(
+      _attachmentName,
+      _attachmentMime ?? '',
+    );
     if (e == 'doc' || e == 'docx') return Icons.description_rounded;
     return Icons.attach_file_rounded;
   }
@@ -167,167 +140,78 @@ class _SickLeaveDetailScreenState extends State<SickLeaveDetailScreen>
     return AppTheme.primaryColor;
   }
 
-  Future<void> _openFile(BuildContext context) async {
-    final path = widget.leave['attachment_path']?.toString();
-    final leaveId = widget.leave['id'] as int?;
-    final attachmentData = widget.leave['attachment_data'];
+  /// Ambil isi lampiran: dari memori, file lokal, atau dari database.
+  Future<Uint8List?> _loadAttachment() async {
+    if (_bytes != null) return _bytes;
+    _loadingAttachment = true;
 
-    String? filePath = path;
-    if (path == null || path.isEmpty || !await File(path).exists()) {
-      if (leaveId != null) {
-        final fetchedPath = await DatabaseService().getAttachmentFile(
-          leaveId: leaveId,
-          suggestedName: 'lampiran_$leaveId.pdf',
+    Uint8List? result;
+    String? filePath = widget.leave['attachment_path']?.toString();
+
+    if (filePath == null ||
+        filePath.isEmpty ||
+        !await File(filePath).exists()) {
+      final id = int.tryParse(widget.leave['id']?.toString() ?? '');
+      if (id != null) {
+        filePath = await DatabaseService().getAttachmentFile(
+          leaveId: id,
+          suggestedName: _attachmentName,
         );
-        if (fetchedPath != null) {
-          filePath = fetchedPath;
-        }
       }
     }
 
-    if (filePath == null || !await File(filePath).exists()) {
-      if (attachmentData != null &&
-          attachmentData is List &&
-          attachmentData.isNotEmpty) {
-        final bytes = Uint8List.fromList(List<int>.from(attachmentData));
-        final tmp = await getTemporaryDirectory();
-        String ext = _ext(widget.leave['attachment_path']?.toString() ?? '');
-        if (ext.isEmpty) {
-          final mime = widget.leave['attachment_mime']?.toString();
-          if (mime != null) {
-            if (mime == 'application/pdf') {
-              ext = 'pdf';
-            } else if (mime.startsWith('image/')) {
-              ext = mime.split('/').last;
-            } else if (mime == 'application/msword') {
-              ext = 'doc';
-            } else if (mime ==
-                'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
-              ext = 'docx';
-            } else {
-              ext = 'bin';
-            }
-          } else {
-            ext = 'bin';
-          }
-        }
-        filePath = '${tmp.path}/lampiran_$leaveId.$ext';
-        final f = File(filePath);
-        await f.writeAsBytes(bytes);
-      } else {
-        if (context.mounted) {
-          CustomSnackbar.error(context, 'File tidak ditemukan');
-        }
-        return;
-      }
+    if (filePath != null && await File(filePath).exists()) {
+      result = await File(filePath).readAsBytes();
     }
 
-    if (!await File(filePath).exists()) {
-      if (context.mounted) {
-        CustomSnackbar.error(context, 'File tidak ditemukan');
-      }
-      return;
-    }
-
-    try {
-      await SharePlus.instance.share(
-        ShareParams(files: [XFile(filePath)], text: _fileName(filePath)),
-      );
-    } catch (e) {
-      if (context.mounted) {
-        CustomSnackbar.error(context, 'Gagal membuka file: $e');
-      }
-    }
+    if (!mounted) return result;
+    setState(() {
+      _bytes = result;
+      _loadingAttachment = false;
+    });
+    return result;
   }
 
-  void _showFullscreenImage(BuildContext context) async {
-    final path = widget.leave['attachment_path']?.toString();
-    final leaveId = widget.leave['id'] as int?;
-    final attachmentData = widget.leave['attachment_data'];
-
-    String? filePath = path;
-    if (path == null || path.isEmpty || !await File(path).exists()) {
-      if (leaveId != null) {
-        final fetchedPath = await DatabaseService().getAttachmentFile(
-          leaveId: leaveId,
-          suggestedName: 'lampiran_$leaveId.jpg',
-        );
-        if (fetchedPath != null) {
-          filePath = fetchedPath;
-        }
-      }
-    }
-
-    if (filePath == null &&
-        attachmentData != null &&
-        attachmentData is List &&
-        attachmentData.isNotEmpty) {
-      final bytes = Uint8List.fromList(List<int>.from(attachmentData));
-      final tmp = await getTemporaryDirectory();
-      String ext = _ext(widget.leave['attachment_path']?.toString() ?? '');
-      if (ext.isEmpty) {
-        final mime = widget.leave['attachment_mime']?.toString();
-        if (mime != null) {
-          if (mime == 'application/pdf') {
-            ext = 'pdf';
-          } else if (mime.startsWith('image/')) {
-            ext = mime.split('/').last;
-          } else if (mime == 'application/msword') {
-            ext = 'doc';
-          } else if (mime ==
-              'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
-            ext = 'docx';
-          } else {
-            ext = 'bin';
-          }
-        } else {
-          ext = 'bin';
-        }
-      }
-      filePath = '${tmp.path}/lampiran_$leaveId.$ext';
-      final f = File(filePath);
-      await f.writeAsBytes(bytes);
-    }
-
-    if (filePath == null || !await File(filePath).exists()) {
-      if (context.mounted) {
-        CustomSnackbar.error(context, 'Gambar tidak ditemukan');
-      }
+  Future<void> _download() async {
+    final bytes = await _loadAttachment();
+    if (!mounted) return;
+    if (bytes == null || bytes.isEmpty) {
+      CustomSnackbar.error(context, 'File lampiran tidak ditemukan');
       return;
     }
-
-    if (!context.mounted) return;
-    showDialog(
-      context: context,
-      builder: (_) => Dialog(
-        backgroundColor: Colors.black,
-        insetPadding: EdgeInsets.zero,
-        child: Stack(
-          children: [
-            Center(
-              child: InteractiveViewer(
-                child: Image.file(File(filePath!), fit: BoxFit.contain),
-              ),
-            ),
-            Positioned(
-              top: 40,
-              right: 16,
-              child: IconButton(
-                icon: const Icon(Icons.close, color: Colors.white, size: 32),
-                onPressed: () => Navigator.pop(context),
-              ),
-            ),
-          ],
-        ),
+    await downloadAttachment(
+      context,
+      bytes: bytes,
+      fileName: AttachmentUtils.fileNameFor(
+        _attachmentName,
+        _attachmentMime ?? '',
       ),
     );
   }
 
+  Future<void> _openImage() async {
+    final bytes = await _loadAttachment();
+    if (!mounted) return;
+    if (bytes == null || bytes.isEmpty) {
+      CustomSnackbar.error(context, 'Gambar tidak ditemukan');
+      return;
+    }
+    showFullscreenImage(
+      context,
+      bytes: bytes,
+      fileName: AttachmentUtils.fileNameFor(
+        _attachmentName,
+        _attachmentMime ?? '',
+      ),
+      onDownload: _download,
+    );
+  }
+
+  // --------------------------------- BUILD ----------------------------------
+
   @override
   Widget build(BuildContext context) {
-    final hasAttachment = _hasAttachmentData;
-    final path = widget.leave['attachment_path']?.toString() ?? '';
-    final fileExists = hasAttachment && File(path).existsSync();
+    final hasAttachment = _hasAttachment;
     final days = _durationDays();
     final status = _statusOf(widget.leave);
 
@@ -340,7 +224,7 @@ class _SickLeaveDetailScreenState extends State<SickLeaveDetailScreen>
           child: CustomScrollView(
             physics: const BouncingScrollPhysics(),
             slivers: [
-              // HEADER HIJAU TUA MELENGKUNG DENGAN ANIMASI SKALA
+              // HEADER
               SliverToBoxAdapter(
                 child: TweenAnimationBuilder<double>(
                   tween: Tween<double>(begin: 0.95, end: 1.0),
@@ -443,36 +327,15 @@ class _SickLeaveDetailScreenState extends State<SickLeaveDetailScreen>
                 ),
               ),
 
-              // KONTEN UTAMA DENGAN EFEK STAGGERED
+              // KONTEN
               SliverPadding(
                 padding: const EdgeInsets.all(20),
                 sliver: SliverList(
                   delegate: SliverChildListDelegate([
                     // WAKTU PELAKSANAAN
-                    const Text(
-                      'WAKTU PELAKSANAAN',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        color: Color(0xFF64748B),
-                        letterSpacing: 1.0,
-                      ),
-                    ),
+                    const _SectionLabel('WAKTU PELAKSANAAN'),
                     const SizedBox(height: 10),
-                    Container(
-                      padding: const EdgeInsets.all(20),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(24),
-                        border: Border.all(color: const Color(0xFFE2E8F0)),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.02),
-                            blurRadius: 10,
-                            offset: const Offset(0, 4),
-                          ),
-                        ],
-                      ),
+                    _WhiteCard(
                       child: Column(
                         children: [
                           _timeCardRow(
@@ -530,31 +393,10 @@ class _SickLeaveDetailScreenState extends State<SickLeaveDetailScreen>
                     const SizedBox(height: 24),
 
                     // CATATAN / ALASAN
-                    const Text(
-                      'CATATAN / ALASAN',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        color: Color(0xFF64748B),
-                        letterSpacing: 1.0,
-                      ),
-                    ),
+                    const _SectionLabel('CATATAN / ALASAN'),
                     const SizedBox(height: 10),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(20),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(24),
-                        border: Border.all(color: const Color(0xFFE2E8F0)),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.02),
-                            blurRadius: 10,
-                            offset: const Offset(0, 4),
-                          ),
-                        ],
-                      ),
+                    _WhiteCard(
+                      radius: 24,
                       child: Text(
                         (widget.leave['reason']?.toString().isNotEmpty ?? false)
                             ? widget.leave['reason'].toString()
@@ -573,15 +415,7 @@ class _SickLeaveDetailScreenState extends State<SickLeaveDetailScreen>
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text(
-                          'LAMPIRAN SURAT DOKTER',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                            color: Color(0xFF64748B),
-                            letterSpacing: 1.0,
-                          ),
-                        ),
+                        const _SectionLabel('LAMPIRAN SURAT DOKTER'),
                         if (hasAttachment)
                           Container(
                             padding: const EdgeInsets.symmetric(
@@ -606,192 +440,10 @@ class _SickLeaveDetailScreenState extends State<SickLeaveDetailScreen>
                       ],
                     ),
                     const SizedBox(height: 10),
-                    Container(
-                      padding: const EdgeInsets.all(20),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(24),
-                        border: Border.all(color: const Color(0xFFE2E8F0)),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.02),
-                            blurRadius: 10,
-                            offset: const Offset(0, 4),
-                          ),
-                        ],
-                      ),
+                    _WhiteCard(
+                      radius: 24,
                       child: hasAttachment
-                          ? Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                if (_isImage) ...[
-                                  GestureDetector(
-                                    onTap: () => _showFullscreenImage(context),
-                                    child: Container(
-                                      clipBehavior: Clip.antiAlias,
-                                      decoration: BoxDecoration(
-                                        borderRadius: BorderRadius.circular(18),
-                                        border: Border.all(
-                                          color: const Color(0xFFCBD5E1),
-                                        ),
-                                      ),
-                                      child: fileExists
-                                          ? Image.file(
-                                              File(path),
-                                              height: 200,
-                                              width: double.infinity,
-                                              fit: BoxFit.cover,
-                                            )
-                                          : (_attachmentBytes != null
-                                                ? Image.memory(
-                                                    Uint8List.fromList(
-                                                      _attachmentBytes!,
-                                                    ),
-                                                    height: 200,
-                                                    width: double.infinity,
-                                                    fit: BoxFit.cover,
-                                                  )
-                                                : Container(
-                                                    height: 120,
-                                                    color: const Color(
-                                                      0xFFF1F5F9,
-                                                    ),
-                                                    child: const Center(
-                                                      child: Icon(
-                                                        Icons.image_outlined,
-                                                        size: 40,
-                                                        color: Color(
-                                                          0xFF94A3B8,
-                                                        ),
-                                                      ),
-                                                    ),
-                                                  )),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  const Center(
-                                    child: Text(
-                                      'Ketuk gambar untuk memperbesar',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        color: Color(0xFF64748B),
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 16),
-                                ],
-                                Container(
-                                  padding: const EdgeInsets.all(14),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFF8FAFC),
-                                    borderRadius: BorderRadius.circular(16),
-                                    border: Border.all(
-                                      color: const Color(0xFFE2E8F0),
-                                    ),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Container(
-                                        padding: const EdgeInsets.all(10),
-                                        decoration: BoxDecoration(
-                                          color: _fileColor.withValues(
-                                            alpha: 0.1,
-                                          ),
-                                          borderRadius: BorderRadius.circular(
-                                            12,
-                                          ),
-                                        ),
-                                        child: Icon(
-                                          _fileIcon,
-                                          color: _fileColor,
-                                          size: 24,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              _attachmentName,
-                                              style: const TextStyle(
-                                                fontSize: 13,
-                                                fontWeight: FontWeight.w700,
-                                                color: Color(0xFF1E293B),
-                                              ),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                            const SizedBox(height: 3),
-                                            Row(
-                                              children: [
-                                                Text(
-                                                  _resolvedExt.toUpperCase(),
-                                                  style: TextStyle(
-                                                    fontSize: 10.5,
-                                                    fontWeight: FontWeight.w800,
-                                                    color: _fileColor,
-                                                  ),
-                                                ),
-                                                if (_attachmentSize > 0) ...[
-                                                  const Text(
-                                                    ' • ',
-                                                    style: TextStyle(
-                                                      color: Color(0xFF94A3B8),
-                                                      fontSize: 11,
-                                                    ),
-                                                  ),
-                                                  Text(
-                                                    _formatSize(
-                                                      _attachmentSize,
-                                                    ),
-                                                    style: const TextStyle(
-                                                      fontSize: 11,
-                                                      color: Color(0xFF64748B),
-                                                    ),
-                                                  ),
-                                                ],
-                                              ],
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(height: 16),
-                                SizedBox(
-                                  width: double.infinity,
-                                  child: ElevatedButton.icon(
-                                    onPressed: () => _openFile(context),
-                                    icon: const Icon(
-                                      Icons.open_in_new_rounded,
-                                      size: 18,
-                                    ),
-                                    label: Text(
-                                      _isPdf
-                                          ? 'Buka Dokumen PDF'
-                                          : (_isImage
-                                                ? 'Buka / Bagikan Gambar'
-                                                : 'Buka / Bagikan Lampiran'),
-                                    ),
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: const Color(0xFF064E3B),
-                                      foregroundColor: Colors.white,
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: 14,
-                                      ),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(14),
-                                      ),
-                                      elevation: 0,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            )
+                          ? _buildAttachment()
                           : const Row(
                               children: [
                                 Icon(
@@ -813,6 +465,7 @@ class _SickLeaveDetailScreenState extends State<SickLeaveDetailScreen>
                               ],
                             ),
                     ),
+                    const SizedBox(height: 32),
                   ]),
                 ),
               ),
@@ -820,6 +473,151 @@ class _SickLeaveDetailScreenState extends State<SickLeaveDetailScreen>
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildAttachment() {
+    final hasImageBytes = _bytes != null && _isImage;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (_loadingAttachment && _bytes == null)
+          const SizedBox(
+            height: 160,
+            child: Center(child: CircularProgressIndicator()),
+          ),
+
+        // Gambar: ketuk untuk memperbesar
+        if (hasImageBytes) ...[
+          GestureDetector(
+            onTap: _openImage,
+            child: Stack(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(18),
+                  child: Image.memory(
+                    _bytes!,
+                    height: 200,
+                    width: double.infinity,
+                    fit: BoxFit.cover,
+                  ),
+                ),
+                Positioned(
+                  right: 10,
+                  bottom: 10,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.zoom_in_rounded,
+                          size: 15,
+                          color: Colors.white,
+                        ),
+                        SizedBox(width: 5),
+                        Text(
+                          'Ketuk untuk memperbesar',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+        ],
+
+        // Info file (PDF / lainnya tanpa preview)
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF8FAFC),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+          ),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: _fileColor.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(_fileIcon, color: _fileColor, size: 24),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _attachmentName,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF1E293B),
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      AttachmentUtils.resolveExt(
+                        _attachmentName,
+                        _attachmentMime ?? '',
+                      ).toUpperCase(),
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w800,
+                        color: _fileColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // Tombol download
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton.icon(
+            onPressed: _download,
+            icon: const Icon(Icons.download_rounded, size: 18),
+            label: Text(
+              _isPdf
+                  ? 'Download PDF'
+                  : (_isImage ? 'Download Gambar' : 'Download Lampiran'),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF064E3B),
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              elevation: 0,
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -860,6 +658,51 @@ class _SickLeaveDetailScreenState extends State<SickLeaveDetailScreen>
           ),
         ),
       ],
+    );
+  }
+}
+
+class _SectionLabel extends StatelessWidget {
+  final String text;
+  const _SectionLabel(this.text);
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(
+      text,
+      style: const TextStyle(
+        fontSize: 11,
+        fontWeight: FontWeight.w800,
+        color: Color(0xFF64748B),
+        letterSpacing: 1.0,
+      ),
+    );
+  }
+}
+
+class _WhiteCard extends StatelessWidget {
+  final Widget child;
+  final double radius;
+  const _WhiteCard({required this.child, this.radius = 24});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.02),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: child,
     );
   }
 }
