@@ -128,7 +128,9 @@ class AdminDatabaseService {
     }
   }
 
-  /// Ubah jam masuk/keluar dan shift pada record attendance + catat audit log.
+  /// Ubah jam masuk/keluar dan shift pada record attendance.
+  /// Status untuk check-in dihitung ulang: lewat jam mulai shift = Terlambat.
+  /// Juga mencatat audit log.
   Future<bool> updateEmployeeAttendance({
     required int attendanceId,
     required String time,
@@ -140,12 +142,26 @@ class AdminDatabaseService {
       final conn = await DatabaseService().connect();
       await conn.execute(
         Sql.named('''
-          UPDATE attendance
-          SET timestamp = @time, shift_id = @shiftId
-          WHERE id = @attendanceId
+          UPDATE attendance a
+          SET timestamp = @timeText,
+              shift_id = @shiftId,
+              status = CASE
+                WHEN a.type = 'CheckIn' THEN
+                  CASE
+                    WHEN CAST(@timeValue AS time) > (
+                      SELECT CAST(s.start_time AS time)
+                      FROM shifts s
+                      WHERE s.id = @shiftId
+                    ) THEN 'Terlambat'
+                    ELSE 'Tepat Waktu'
+                  END
+                ELSE a.status
+              END
+          WHERE a.id = @attendanceId
         '''),
         parameters: {
-          'time': time,
+          'timeText': time,
+          'timeValue': time,
           'shiftId': shiftId,
           'attendanceId': attendanceId,
         },
@@ -199,7 +215,7 @@ class AdminDatabaseService {
     }
   }
 
-  // ---------- Leave Requests ----------
+  // ---------- Leave Requests (cuti) ----------
 
   /// Ambil semua permintaan cuti (bisa difilter per user_id).
   Future<List<Map<String, dynamic>>> getAllLeaveRequests({int? userId}) async {
@@ -278,6 +294,104 @@ class AdminDatabaseService {
       return true;
     } catch (e) {
       debugPrint('Error hapus leave request: $e');
+      return false;
+    }
+  }
+
+  // ---------- Izin & Sakit (tabel sick_leaves) ----------
+
+  /// Ambil semua pengajuan izin/sakit beserta info lampiran (isi file tidak ikut diambil).
+  Future<List<Map<String, dynamic>>> getAllSickLeaveRequests({
+    int? userId,
+  }) async {
+    _ensureAdmin();
+    try {
+      final conn = await DatabaseService().connect();
+      final where = userId != null ? 'WHERE s.user_id = @userId' : '';
+      final result = await conn.execute(
+        Sql.named('''
+          SELECT s.id, u.name, u.role, s.start_date, s.end_date, s.reason,
+                 s.attachment_name, s.attachment_mime,
+                 (s.attachment_data IS NOT NULL) AS has_attachment
+          FROM sick_leaves s
+          JOIN users u ON u.id = s.user_id
+          $where
+          ORDER BY s.start_date DESC
+        '''),
+        parameters: userId != null ? {'userId': userId} : <String, dynamic>{},
+      );
+      final rows = <Map<String, dynamic>>[];
+      for (final row in result) {
+        rows.add({
+          'id': row[0]?.toString() ?? '',
+          'user_name': row[1]?.toString() ?? '',
+          'user_role': row[2]?.toString() ?? '',
+          'start_date': row[3]?.toString() ?? '',
+          'end_date': row[4]?.toString() ?? '',
+          'reason': row[5]?.toString() ?? '',
+          'attachment_name': row[6]?.toString(),
+          'attachment_mime': row[7]?.toString(),
+          'has_attachment': row[8] == true,
+        });
+      }
+      return rows;
+    } catch (e) {
+      debugPrint('Error ambil semua sick leaves: $e');
+      return [];
+    }
+  }
+
+  /// Ambil isi lampiran satu pengajuan izin/sakit (dipanggil hanya saat lampiran dibuka).
+  /// Mengembalikan {'name', 'mime', 'bytes'} atau null.
+  Future<Map<String, dynamic>?> getSickLeaveAttachment(int requestId) async {
+    _ensureAdmin();
+    try {
+      final conn = await DatabaseService().connect();
+      final result = await conn.execute(
+        Sql.named('''
+          SELECT attachment_name, attachment_mime, attachment_data
+          FROM sick_leaves
+          WHERE id = @id AND attachment_data IS NOT NULL
+        '''),
+        parameters: {'id': requestId},
+      );
+      if (result.isEmpty) return null;
+      final row = result.first;
+      return {'name': row[0], 'mime': row[1], 'bytes': row[2]};
+    } catch (e) {
+      debugPrint('Error ambil lampiran sick leave: $e');
+      return null;
+    }
+  }
+
+  /// Hapus pengajuan izin/sakit + catat audit log.
+  Future<bool> deleteSickLeaveRequest({
+    required int requestId,
+    required int deletedByUserId,
+  }) async {
+    _ensureAdmin();
+    try {
+      final conn = await DatabaseService().connect();
+      final beforeResult = await conn.execute(
+        Sql.named('SELECT user_id FROM sick_leaves WHERE id = @id'),
+        parameters: {'id': requestId},
+      );
+      final before = beforeResult.isNotEmpty ? beforeResult.first : null;
+
+      await conn.execute(
+        Sql.named('DELETE FROM sick_leaves WHERE id = @id'),
+        parameters: {'id': requestId},
+      );
+      await _logAudit(
+        deletedByUserId,
+        'DELETE_SICK_LEAVE_REQUEST',
+        'sick_leaves',
+        requestId,
+        {'user_id': before?[0]},
+      );
+      return true;
+    } catch (e) {
+      debugPrint('Error hapus sick leave: $e');
       return false;
     }
   }
@@ -536,7 +650,8 @@ class AdminDatabaseService {
           'role': role,
           'phone': phone,
           'id': targetUserId,
-          if (newPassword != null && newPassword.isNotEmpty) 'password': newPassword,
+          if (newPassword != null && newPassword.isNotEmpty)
+            'password': newPassword,
         },
       );
 

@@ -54,6 +54,13 @@ class _AttendanceHistoryScreenState extends State<AttendanceHistoryScreen>
     return '${match.group(1)}.${match.group(2)}';
   }
 
+  /// Mengubah string jam (HH:mm / HH:mm:ss / "08:51 WIB") menjadi total menit.
+  int? _toMinutes(String raw) {
+    final match = RegExp(r'(\d{1,2}):(\d{2})').firstMatch(raw);
+    if (match == null) return null;
+    return int.parse(match.group(1)!) * 60 + int.parse(match.group(2)!);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -100,6 +107,7 @@ class _AttendanceHistoryScreenState extends State<AttendanceHistoryScreen>
           'checkOut': '-',
           'shift_name': '',
           'shift_time': '',
+          'shift_start_raw': '',
           'status': '',
         };
       }
@@ -115,7 +123,11 @@ class _AttendanceHistoryScreenState extends State<AttendanceHistoryScreen>
           grouped[date]['shift_name'] = shiftName;
         }
         if (start != null && end != null) {
-          grouped[date]['shift_time'] = '${_formatTimeShort(start)} - ${_formatTimeShort(end)}';
+          grouped[date]['shift_time'] =
+              '${_formatTimeShort(start)} - ${_formatTimeShort(end)}';
+        }
+        if (start != null) {
+          grouped[date]['shift_start_raw'] = start;
         }
         if (statusVal != null && statusVal.isNotEmpty) {
           grouped[date]['status'] = statusVal;
@@ -142,19 +154,27 @@ class _AttendanceHistoryScreenState extends State<AttendanceHistoryScreen>
         final storedStatus = (times['status'] as String?)?.trim();
         final shiftName = (times['shift_name'] as String?)?.trim() ?? '';
         final shiftTime = (times['shift_time'] as String?)?.trim() ?? '';
+        final shiftStartRaw = times['shift_start_raw']?.toString() ?? '';
 
         yearMap[dateOnly.split('-')[0]] = true;
 
-        // Tentukan status: Libur > (dari DB) > Tepat Waktu/Terlambat > Tidak Hadir
+        // Status dihitung ulang dari jam masuk vs jam mulai shift,
+        // supaya perubahan jam oleh admin langsung tercermin.
+        final inMin = _toMinutes(checkInStr);
+        final startMin = _toMinutes(shiftStartRaw);
+
         String status;
         if (isWeekend) {
           status = 'Libur';
-        } else if (storedStatus == 'Terlambat' || storedStatus == 'Tepat Waktu') {
-          status = storedStatus!;
-        } else if (hasCheckIn) {
-          status = 'Tepat Waktu';
-        } else {
+        } else if (!hasCheckIn) {
           status = 'Tidak Hadir';
+        } else if (inMin != null && startMin != null) {
+          status = inMin > startMin ? 'Terlambat' : 'Tepat Waktu';
+        } else if (storedStatus == 'Terlambat' ||
+            storedStatus == 'Tepat Waktu') {
+          status = storedStatus!;
+        } else {
+          status = 'Tepat Waktu';
         }
 
         processed.add({
@@ -305,13 +325,16 @@ class _AttendanceHistoryScreenState extends State<AttendanceHistoryScreen>
                   ..._shifts.map((shift) {
                     final shiftId = shift['id'] as int;
                     final shiftName = shift['name'] as String;
-                    final startTime = _formatTimeShort(shift['start_time'] ?? '');
+                    final startTime = _formatTimeShort(
+                      shift['start_time'] ?? '',
+                    );
                     final endTime = _formatTimeShort(shift['end_time'] ?? '');
                     final isSelected = selectedShiftId == shiftId;
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 10),
                       child: InkWell(
-                        onTap: () => setModalState(() => selectedShiftId = shiftId),
+                        onTap: () =>
+                            setModalState(() => selectedShiftId = shiftId),
                         borderRadius: BorderRadius.circular(14),
                         child: Container(
                           padding: const EdgeInsets.all(14),
@@ -1644,11 +1667,18 @@ class _AttendanceHistoryScreenState extends State<AttendanceHistoryScreen>
                         ),
                         const SizedBox(height: 4),
                         // Tampilkan shift jika ada
-                        if (record['shift_name'] != null && record['shift_name'].toString().isNotEmpty && !isLibur)
+                        if (record['shift_name'] != null &&
+                            record['shift_name'].toString().isNotEmpty &&
+                            !isLibur)
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
                             decoration: BoxDecoration(
-                              color: AppTheme.accentColor.withValues(alpha: 0.15),
+                              color: AppTheme.accentColor.withValues(
+                                alpha: 0.15,
+                              ),
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Row(
@@ -1662,7 +1692,8 @@ class _AttendanceHistoryScreenState extends State<AttendanceHistoryScreen>
                                     color: Color(0xFF92400E),
                                   ),
                                 ),
-                                if (record['shift_time'] != null && record['shift_time'].toString().isNotEmpty)
+                                if (record['shift_time'] != null &&
+                                    record['shift_time'].toString().isNotEmpty)
                                   Padding(
                                     padding: const EdgeInsets.only(left: 4),
                                     child: Text(

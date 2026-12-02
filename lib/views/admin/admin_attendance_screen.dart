@@ -67,9 +67,11 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen>
     super.dispose();
   }
 
+  /// Shift dimuat lebih dulu, lalu presensi, supaya status bisa dihitung ulang
   Future<void> _loadInitialData() async {
     setState(() => _isLoading = true);
-    await Future.wait([_loadEmployeesAndShifts(), _loadAttendance()]);
+    await _loadEmployeesAndShifts();
+    await _loadAttendance();
     if (mounted) {
       setState(() => _isLoading = false);
     }
@@ -155,6 +157,12 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen>
           map['duration'] = _calculateDuration(
             map['checkIn'].toString(),
             map['checkOut'].toString(),
+          );
+          // Status dihitung ulang dari jam masuk terbaru vs jam mulai shift
+          map['status'] = _resolveStatus(
+            map['checkIn'].toString(),
+            map['shift_id'],
+            map['status'].toString(),
           );
           processed.add(map);
         } catch (_) {
@@ -249,14 +257,155 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen>
     }
   }
 
+  /// Mengubah berbagai tipe data jam shift menjadi format HH.mm
+  /// Contoh: "07:30:00" / Time(07:30:00.000) / DateTime / Duration -> "07.30"
+  String _formatShiftTime(dynamic rawTime) {
+    if (rawTime == null) return '--.--';
+
+    if (rawTime is DateTime) {
+      return '${rawTime.hour.toString().padLeft(2, '0')}.'
+          '${rawTime.minute.toString().padLeft(2, '0')}';
+    }
+
+    if (rawTime is Duration) {
+      final h = rawTime.inHours.remainder(24).toString().padLeft(2, '0');
+      final m = rawTime.inMinutes.remainder(60).toString().padLeft(2, '0');
+      return '$h.$m';
+    }
+
+    final str = rawTime.toString();
+    final match = RegExp(r'(\d{1,2}):(\d{2})').firstMatch(str);
+    if (match != null) {
+      final h = match.group(1)!.padLeft(2, '0');
+      final m = match.group(2)!;
+      return '$h.$m';
+    }
+    return str;
+  }
+
+  /// Mengubah string jam (HH:mm, HH:mm:ss, "08:51 WIB", dll) menjadi total menit.
+  int? _toMinutes(String raw) {
+    final match = RegExp(r'(\d{1,2}):(\d{2})').firstMatch(raw);
+    if (match == null) return null;
+    return int.parse(match.group(1)!) * 60 + int.parse(match.group(2)!);
+  }
+
+  /// Menghitung status dari jam masuk dibandingkan jam mulai shift.
+  /// Jika data tidak lengkap, status yang tersimpan di database dipakai.
+  String _resolveStatus(String checkIn, dynamic shiftId, String storedStatus) {
+    final inMin = _toMinutes(checkIn);
+    if (inMin == null) return storedStatus;
+
+    final matches = _shifts
+        .where((s) => s['id'].toString() == shiftId?.toString())
+        .toList();
+    if (matches.isEmpty) return storedStatus;
+
+    final startMin = _toMinutes(matches.first['start_time']?.toString() ?? '');
+    if (startMin == null) return storedStatus;
+
+    return inMin > startMin ? 'Terlambat' : 'Tepat Waktu';
+  }
+
+  // --- Helper Jam ---
+  TimeOfDay? _parseTimeOfDay(String raw) {
+    final match = RegExp(r'(\d{1,2}):(\d{2})').firstMatch(raw);
+    if (match == null) return null;
+    final h = int.parse(match.group(1)!);
+    final m = int.parse(match.group(2)!);
+    if (h > 23 || m > 59) return null;
+    return TimeOfDay(hour: h, minute: m);
+  }
+
+  String _toTimeString(TimeOfDay t) {
+    final h = t.hour.toString().padLeft(2, '0');
+    final m = t.minute.toString().padLeft(2, '0');
+    return '$h:$m:00';
+  }
+
+  String _displayTime(TimeOfDay? t) {
+    if (t == null) return 'Pilih jam';
+    final h = t.hour.toString().padLeft(2, '0');
+    final m = t.minute.toString().padLeft(2, '0');
+    return '$h:$m';
+  }
+
+  Future<TimeOfDay?> _pickTime(BuildContext ctx, TimeOfDay? initial) {
+    return showTimePicker(
+      context: ctx,
+      initialTime: initial ?? const TimeOfDay(hour: 8, minute: 0),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
+        child: child!,
+      ),
+    );
+  }
+
+  Widget _timePickerField({
+    required String label,
+    required IconData icon,
+    required TimeOfDay? value,
+    required VoidCallback onTap,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: AppTheme.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: Row(
+              children: [
+                Icon(icon, size: 18, color: AppTheme.textSecondary),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    _displayTime(value),
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: value == null
+                          ? AppTheme.textSecondary
+                          : AppTheme.textPrimary,
+                    ),
+                  ),
+                ),
+                const Icon(
+                  Icons.access_time_rounded,
+                  size: 18,
+                  color: AppTheme.primaryColor,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   // --- Actions: Edit Dialog ---
   Future<void> _showEditDialog(Map<String, dynamic> record) async {
-    final inCtrl = TextEditingController(
-      text: record['checkIn'] == '-' ? '' : record['checkIn'],
-    );
-    final outCtrl = TextEditingController(
-      text: record['checkOut'] == '-' ? '' : record['checkOut'],
-    );
+    TimeOfDay? inTime = record['checkIn'] == '-'
+        ? null
+        : _parseTimeOfDay(record['checkIn'].toString());
+    TimeOfDay? outTime = record['checkOut'] == '-'
+        ? null
+        : _parseTimeOfDay(record['checkOut'].toString());
 
     int? selectedShiftId = int.tryParse(record['shift_id']?.toString() ?? '');
     if (selectedShiftId == null || selectedShiftId <= 0) {
@@ -362,10 +511,12 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen>
                           value: selectedShiftId,
                           isExpanded: true,
                           items: _shifts.map((s) {
+                            final start = _formatShiftTime(s['start_time']);
+                            final end = _formatShiftTime(s['end_time']);
                             return DropdownMenuItem<int>(
                               value: s['id'] as int,
                               child: Text(
-                                '${s['name']} (${s['start_time']} - ${s['end_time']})',
+                                '${s['name']} ($start-$end)',
                                 style: const TextStyle(fontSize: 13),
                               ),
                             );
@@ -381,58 +532,32 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen>
 
                     const SizedBox(height: 14),
 
-                    // Check In Time
-                    const Text(
-                      'Jam Masuk (Format: HH:mm atau HH:mm:ss)',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: AppTheme.textSecondary,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: inCtrl,
-                      decoration: InputDecoration(
-                        hintText: 'Misal: 08:00:00',
-                        filled: true,
-                        fillColor: const Color(0xFFF8FAFC),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: const BorderSide(
-                            color: Color(0xFFE2E8F0),
-                          ),
-                        ),
-                        prefixIcon: const Icon(Icons.login_rounded, size: 18),
-                      ),
+                    // Jam Masuk (time picker)
+                    _timePickerField(
+                      label: 'Jam Masuk',
+                      icon: Icons.login_rounded,
+                      value: inTime,
+                      onTap: () async {
+                        final picked = await _pickTime(dialogCtx, inTime);
+                        if (picked != null) {
+                          setDialogState(() => inTime = picked);
+                        }
+                      },
                     ),
 
                     const SizedBox(height: 14),
 
-                    // Check Out Time
-                    const Text(
-                      'Jam Keluar (Format: HH:mm atau HH:mm:ss)',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: AppTheme.textSecondary,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: outCtrl,
-                      decoration: InputDecoration(
-                        hintText: 'Misal: 17:00:00',
-                        filled: true,
-                        fillColor: const Color(0xFFF8FAFC),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: const BorderSide(
-                            color: Color(0xFFE2E8F0),
-                          ),
-                        ),
-                        prefixIcon: const Icon(Icons.logout_rounded, size: 18),
-                      ),
+                    // Jam Keluar (time picker)
+                    _timePickerField(
+                      label: 'Jam Keluar',
+                      icon: Icons.logout_rounded,
+                      value: outTime,
+                      onTap: () async {
+                        final picked = await _pickTime(dialogCtx, outTime);
+                        if (picked != null) {
+                          setDialogState(() => outTime = picked);
+                        }
+                      },
                     ),
 
                     const SizedBox(height: 24),
@@ -479,42 +604,52 @@ class _AdminAttendanceScreenState extends State<AdminAttendanceScreen>
       },
     );
 
-    if (confirmed == true) {
-      final currentAdmin = DatabaseService().getCurrentUser();
-      final adminId = currentAdmin?['id'] as int? ?? 1;
-      final shiftId = selectedShiftId ?? 1;
+    if (confirmed != true) return;
 
-      bool success = true;
-
-      // Update CheckIn if exists
-      if (record['checkInId'] != null) {
-        final okIn = await AdminDatabaseService().updateEmployeeAttendance(
-          attendanceId: record['checkInId'] as int,
-          time: inCtrl.text.trim().isEmpty ? '08:00:00' : inCtrl.text.trim(),
-          shiftId: shiftId,
-          updatedByUserId: adminId,
-        );
-        if (!okIn) success = false;
-      }
-
-      // Update CheckOut if exists
-      if (record['checkOutId'] != null) {
-        final okOut = await AdminDatabaseService().updateEmployeeAttendance(
-          attendanceId: record['checkOutId'] as int,
-          time: outCtrl.text.trim().isEmpty ? '17:00:00' : outCtrl.text.trim(),
-          shiftId: shiftId,
-          updatedByUserId: adminId,
-        );
-        if (!okOut) success = false;
-      }
-
+    // Validasi: jam wajib diisi jika record check-in/check-out ada
+    if (record['checkInId'] != null && inTime == null) {
       if (!mounted) return;
-      if (success) {
-        CustomSnackbar.success(context, 'Data presensi berhasil diperbarui');
-        _loadAttendance();
-      } else {
-        CustomSnackbar.error(context, 'Gagal memperbarui beberapa record');
-      }
+      CustomSnackbar.error(context, 'Jam masuk harus dipilih');
+      return;
+    }
+    if (record['checkOutId'] != null && outTime == null) {
+      if (!mounted) return;
+      CustomSnackbar.error(context, 'Jam keluar harus dipilih');
+      return;
+    }
+
+    final currentAdmin = DatabaseService().getCurrentUser();
+    final adminId = currentAdmin?['id'] as int? ?? 1;
+    final shiftId = selectedShiftId ?? 1;
+
+    bool success = true;
+
+    if (record['checkInId'] != null) {
+      final okIn = await AdminDatabaseService().updateEmployeeAttendance(
+        attendanceId: record['checkInId'] as int,
+        time: _toTimeString(inTime!),
+        shiftId: shiftId,
+        updatedByUserId: adminId,
+      );
+      if (!okIn) success = false;
+    }
+
+    if (record['checkOutId'] != null) {
+      final okOut = await AdminDatabaseService().updateEmployeeAttendance(
+        attendanceId: record['checkOutId'] as int,
+        time: _toTimeString(outTime!),
+        shiftId: shiftId,
+        updatedByUserId: adminId,
+      );
+      if (!okOut) success = false;
+    }
+
+    if (!mounted) return;
+    if (success) {
+      CustomSnackbar.success(context, 'Data presensi berhasil diperbarui');
+      _loadAttendance();
+    } else {
+      CustomSnackbar.error(context, 'Gagal memperbarui beberapa record');
     }
   }
 
